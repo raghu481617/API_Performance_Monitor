@@ -7,18 +7,6 @@ from bson import ObjectId
 
 logger = logging.getLogger(__name__)
 
-class WSRouter:
-    def __init__(self):
-        self.router = APIRouter(prefix="/api/v1/ws", tags=["Real-time"])
-        self.setup_routes()
-
-    def setup_routes(self):
-        self.router.add_api_route("/projects/{project_id}", self.websocket_endpoint) # Placeholder for docs
-        # Note: add_api_route doesn't support websockets directly in FastAPI router classes easily.
-        # We will expose it manually if needed, but for now we use the decorator style internally or register it in main.
-        pass
-
-# Since WS needs special handling, we'll implement the endpoint as a function
 ws_router = APIRouter(prefix="/api/v1/ws", tags=["Real-time"])
 
 @ws_router.websocket("/projects/{project_id}")
@@ -31,15 +19,24 @@ async def websocket_endpoint(
     try:
         payload = decode_access_token(token)
         user_id = payload.get("user_id")
-    except Exception:
+        if not user_id:
+            await websocket.close(code=4001)
+            return
+    except Exception as e:
+        logger.error(f"[ws_router] Auth failed: {e}")
         await websocket.close(code=4001) # Unauthorized
         return
 
     # 2. Ownership Validation
-    coll = get_collection("APMProjects")
-    project = await coll.find_one({"_id": ObjectId(project_id), "owner_id": user_id})
-    if not project:
-        await websocket.close(code=4003) # Forbidden
+    try:
+        coll = get_collection("APMProjects")
+        project = await coll.find_one({"_id": ObjectId(project_id), "owner_id": user_id})
+        if not project:
+            await websocket.close(code=4003) # Forbidden
+            return
+    except Exception as e:
+        logger.error(f"[ws_router] Project validation error: {e}")
+        await websocket.close(code=4000)
         return
 
     # 3. Connection
@@ -48,11 +45,12 @@ async def websocket_endpoint(
     try:
         while True:
             # Keep connection alive + handle any incoming client messages (optional)
-            data = await websocket.receive_text()
-            # Echo back or ignore
-            await websocket.send_json({"type": "ping", "data": "pong"})
+            # We use receive_text() to wait for client to close or send data
+            await websocket.receive_text()
+            # We don't necessarily need to respond to messages here, 
+            # but we can implement a heartbeat/ping-pong if needed.
     except WebSocketDisconnect:
         manager.disconnect(project_id, websocket)
     except Exception as e:
-        logger.error(f"[ws_router] WebSocket error: {e}")
+        logger.error(f"[ws_router] WebSocket error for project {project_id}: {e}")
         manager.disconnect(project_id, websocket)

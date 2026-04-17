@@ -10,10 +10,13 @@ from app.routers.sdk_router import sdk_router
 from app.routers.events_router import events_router
 from app.routers.metrics_router import metrics_router
 from app.routers.ws_router import ws_router
-from app.logic.ws_logic import redis_pubsub_listener
+from app.routers.alert_router import alert_router
+from app.logic.ws_logic import redis_pubsub_listener, metrics_push_loop
 from app.logic.auth_logic import ensure_indexes
 from app.logic.project_logic import ensure_project_indexes
 from app.logic.sdk_logic import ensure_event_indexes
+from app.logic.alert_logic import ensure_alert_indexes
+import asyncio
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -23,9 +26,12 @@ async def lifespan(app: FastAPI):
     await ensure_indexes()
     await ensure_project_indexes()
     await ensure_event_indexes()
-    # Start Real-time PubSub listener in background
-    import asyncio
+    await ensure_alert_indexes()
+    
+    # Start Real-time background tasks
     asyncio.create_task(redis_pubsub_listener())
+    asyncio.create_task(metrics_push_loop())
+    
     yield
     # Shutdown logic
     await close_redis()
@@ -58,6 +64,7 @@ app.include_router(sdk_router)
 app.include_router(events_router)
 app.include_router(metrics_router)
 app.include_router(ws_router)
+app.include_router(alert_router)
 
 if __name__ == "__main__":
     import uvicorn

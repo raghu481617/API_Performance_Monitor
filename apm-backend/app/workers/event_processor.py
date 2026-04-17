@@ -63,22 +63,18 @@ async def process_events():
                         await collection.insert_one(event_doc)
                         
                         # 3. Broadcast for Live Updates (Phase 4.5)
-                        # We publish to Redis so the API process can pick it up via Pub/Sub
-                        broadcast_payload = {
-                            "project_id": event_doc["project_id"],
-                            "payload": {
-                                "type": "new_event",
-                                "data": {
-                                    "id": str(event_doc["_id"]),
-                                    "method": event_doc["method"],
-                                    "endpoint": event_doc["endpoint"],
-                                    "status_code": event_doc["status_code"],
-                                    "response_time_ms": event_doc["response_time_ms"],
-                                    "timestamp": event_doc["timestamp"].isoformat()
-                                }
+                        from app.logic import ws_logic
+                        await ws_logic.broadcast(event_doc["project_id"], {
+                            "type": "new_event",
+                            "data": {
+                                "id": str(event_doc["_id"]),
+                                "method": event_doc["method"],
+                                "endpoint": event_doc["endpoint"],
+                                "status_code": event_doc["status_code"],
+                                "response_time_ms": event_doc["response_time_ms"],
+                                "timestamp": event_doc["timestamp"].isoformat()
                             }
-                        }
-                        await redis.publish("ws:broadcast", json.dumps(broadcast_payload))
+                        })
                         
                         # Update last_id to track progress
                         last_id = message_id

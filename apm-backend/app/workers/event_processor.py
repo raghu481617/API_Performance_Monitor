@@ -47,43 +47,71 @@ async def process_events():
             for stream, messages in streams:
                 for message_id, data in messages:
                     try:
-                        # Convert Redis bytes to proper types
+                        # 1. Parse Data
+                        project_id = data[b"project_id"].decode("utf-8")
+                        method = data[b"method"].decode("utf-8")
+                        endpoint = data[b"endpoint"].decode("utf-8")
+                        status_code = int(data[b"status_code"])
+                        response_time = float(data[b"response_time_ms"])
+                        error_msg = data[b"error_message"].decode("utf-8")
+                        
+                        # 2. Classification Logic
+                        is_error = status_code >= 400
+                        latency_bucket = "fast"
+                        if response_time > 1000:
+                            latency_bucket = "slow"
+                        elif response_time > 300:
+                            latency_bucket = "moderate"
+
                         event_doc = {
-                            "project_id": data[b"project_id"].decode("utf-8"),
-                            "method": data[b"method"].decode("utf-8"),
-                            "endpoint": data[b"endpoint"].decode("utf-8"),
-                            "status_code": int(data[b"status_code"]),
-                            "response_time_ms": float(data[b"response_time_ms"]),
-                            "error_message": data[b"error_message"].decode("utf-8"),
+                            "project_id": project_id,
+                            "method": method,
+                            "endpoint": endpoint,
+                            "status_code": status_code,
+                            "response_time_ms": response_time,
+                            "error_message": error_msg,
+                            "latency_bucket": latency_bucket,
+                            "is_error": is_error,
                             "tags": json.loads(data[b"tags"].decode("utf-8")),
                             "timestamp": datetime.fromisoformat(data[b"timestamp"].decode("utf-8"))
                         }
                         
-                        # Insert into MongoDB
+                        # 3. Store in MongoDB
                         await collection.insert_one(event_doc)
                         
-                        # 3. Broadcast for Live Updates (Phase 4.5)
+                        # 4. Eager Pre-aggregation (Redis Counters)
+                        stats_key = f"stats:{project_id}:today"
+                        async with redis.pipeline(transaction=True) as pipe:
+                            pipe.hincrby(stats_key, "total_requests", 1)
+                            if is_error:
+                                pipe.hincrby(stats_key, "total_errors", 1)
+                            pipe.hincrby(stats_key, f"bucket:{latency_bucket}", 1)
+                            pipe.hincrbyfloat(stats_key, "total_response_time", response_time)
+                            pipe.expire(stats_key, 86400) # 24h TTL
+                            await pipe.execute()
+
+                        # 5. Broadcast for Live Updates
                         from app.logic import ws_logic
-                        await ws_logic.broadcast(event_doc["project_id"], {
+                        await ws_logic.broadcast(project_id, {
                             "type": "new_event",
                             "data": {
                                 "id": str(event_doc["_id"]),
-                                "method": event_doc["method"],
-                                "endpoint": event_doc["endpoint"],
-                                "status_code": event_doc["status_code"],
-                                "response_time_ms": event_doc["response_time_ms"],
+                                "method": method,
+                                "endpoint": endpoint,
+                                "status_code": status_code,
+                                "response_time_ms": response_time,
+                                "latency_bucket": latency_bucket,
+                                "is_error": is_error,
                                 "timestamp": event_doc["timestamp"].isoformat()
                             }
                         })
                         
-                        # Update last_id to track progress
+                        # Update last_id
                         last_id = message_id
-                        
-                        logger.info(f"Processed event: {event_doc['endpoint']} ({message_id.decode()})")
+                        logger.info(f"Processed event: {endpoint} ({latency_bucket})")
                         
                     except Exception as e:
                         logger.error(f"Error parsing/saving message {message_id}: {e}")
-                        # We still move forward to avoid getting stuck on a bad message
                         last_id = message_id
                         
         except Exception as e:

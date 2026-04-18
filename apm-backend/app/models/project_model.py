@@ -10,6 +10,7 @@ class ProjectDocument(BaseModel):
     name: str
     owner_id: str
     api_key_hash: str
+    api_key_v2_hash: str # Added for O(1) lookup
     slack_webhook_url: Optional[str] = None
     created_at: datetime
 

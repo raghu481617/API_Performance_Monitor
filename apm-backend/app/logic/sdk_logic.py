@@ -86,8 +86,27 @@ async def ingest_batch(project_id: str, events: List[EventCreate]) -> dict:
 async def ensure_event_indexes():
     """
     Ensures indexes for the APMEvents collection.
+    Includes a 90-day TTL index for automatic data cleanup.
     """
     collection = get_collection("APMEvents")
     await collection.create_index([("project_id", 1)])
-    await collection.create_index([("timestamp", 1)])
-    logger.info("[sdk_logic] APMEvents indexes ensured")
+    
+    # TTL Index: 90 days = 7,776,000 seconds
+    try:
+        await collection.create_index(
+            [("timestamp", 1)], 
+            expireAfterSeconds=7776000 
+        )
+    except Exception as e:
+        # If options conflict (e.g. existing index without TTL), drop and recreate
+        if "IndexOptionsConflict" in str(e) or "already exists with the same name" in str(e):
+            logger.info("[sdk_logic] Dropping legacy timestamp index to apply TTL...")
+            await collection.drop_index("timestamp_1")
+            await collection.create_index(
+                [("timestamp", 1)], 
+                expireAfterSeconds=7776000 
+            )
+        else:
+            raise e
+            
+    logger.info("[sdk_logic] APMEvents indexes ensured (including 90-day TTL)")

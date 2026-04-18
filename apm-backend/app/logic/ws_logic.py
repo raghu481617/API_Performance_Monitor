@@ -99,30 +99,50 @@ async def redis_pubsub_listener():
 async def metrics_push_loop():
     """
     Every 10 sec: compute latest metrics and push to active projects.
+    Optimized: Uses Redis locking to prevent redundant pushes from multiple instances.
     """
     while True:
         await asyncio.sleep(10)
         try:
+            redis = await get_redis_client()
             active_projects = list(manager.active_connections.keys())
-            if not active_projects:
-                continue
-
+            
             for project_id in active_projects:
-                metrics = await compute_project_metrics(project_id)
-                # Use local manager directly for periodic tasks in the same process
-                await manager.broadcast(project_id, {
-                    "type": "metrics_update",
-                    "data": metrics
-                })
+                # Distributed lock: Only one process pushes for a project every 10s
+                if await redis.set(f"lock:push:{project_id}", "1", ex=9, nx=True):
+                    metrics = await compute_project_metrics(project_id)
+                    # Global broadcast (local + other instances via PubSub)
+                    await broadcast(project_id, {
+                        "type": "metrics_update",
+                        "data": metrics
+                    })
         except Exception as e:
             logger.error(f"[ws_logic] Error in metrics_push_loop: {e}")
 
 async def compute_project_metrics(project_id: str):
     """
-    Internal helper to compute basic metrics for a project without auth check.
-    Uses last 24 hours.
+    Internal helper to compute basic metrics for a project.
+    Optimized: Uses Redis pre-aggregated stats (High Speed).
+    Falls back to MongoDB for accurate historical data if Redis is empty.
     """
     try:
+        redis = await get_redis_client()
+        stats_key = f"stats:{project_id}:today"
+        stats = await redis.hgetall(stats_key)
+        
+        if stats:
+            total = int(stats.get(b"total_requests", 0))
+            errors = int(stats.get(b"total_errors", 0))
+            total_ms = float(stats.get(b"total_response_time", 0))
+            return {
+                "total": total,
+                "errors": errors,
+                "error_rate": round((errors / total) * 100, 2) if total > 0 else 0,
+                "avg_ms": round(total_ms / total, 2) if total > 0 else 0,
+                "source": "cache"
+            }
+
+        # Fallback to MongoDB
         coll = get_collection("APMEvents")
         start_time = datetime.utcnow() - timedelta(hours=24)
         
@@ -145,7 +165,8 @@ async def compute_project_metrics(project_id: str):
             "total": data["total"],
             "errors": data["errors"],
             "error_rate": round((data["errors"] / data["total"]) * 100, 2) if data["total"] > 0 else 0,
-            "avg_ms": round(data["avg_ms"], 2) if data["avg_ms"] else 0
+            "avg_ms": round(data["avg_ms"], 2) if data["avg_ms"] else 0,
+            "source": "db"
         }
     except Exception:
         return {"total": 0, "errors": 0, "error_rate": 0, "avg_ms": 0}

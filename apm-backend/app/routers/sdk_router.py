@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 class SDKRouter:
     def __init__(self):
-        self.router = APIRouter(prefix="/api/v1/sdk", tags=["SDK"])
+        self.router = APIRouter(prefix="/sdk", tags=["SDK"])
         self.setup_routes()
 
     def setup_routes(self):

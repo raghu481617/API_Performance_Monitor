@@ -22,91 +22,149 @@ async def validate_sdk_request(project_info: dict) -> dict:
         "project_name": project_info.get("name")
     }
 
+async def calculate_latency_bucket(ms: float) -> str:
+    if ms < 100: return "fast"
+    if ms < 500: return "average"
+    return "slow"
+
 async def ingest_event(project_id: str, event_data: dict) -> dict:
     """
-    Pushes a single event to Redis Stream.
+    Directly persists event, creates a log entry, and updates aggregated metrics.
+    Bypasses Redis worker for immediate consistency.
     """
-    logger.info(f"[sdk_logic] Ingesting single event for project_id={project_id}")
+    logger.info(f"[sdk_logic] Processing and aggregating event for project_id={project_id}")
     
-    # Validation
+    # 1. Validation
     validate_event(event_data)
     
-    # Enrich
+    # 2. Preparation
+    timestamp = datetime.utcnow()
+    ms = float(event_data["response_time_ms"])
+    status_code = int(event_data["status_code"])
+    is_error = status_code >= 400
+    latency_bucket = await calculate_latency_bucket(ms)
+    
     event_payload = {
         "project_id": project_id,
         "method": str(event_data["method"]),
         "endpoint": str(event_data["endpoint"]),
-        "status_code": int(event_data["status_code"]),
-        "response_time_ms": float(event_data["response_time_ms"]),
+        "status_code": status_code,
+        "response_time_ms": ms,
+        "latency_bucket": latency_bucket,
+        "is_error": is_error,
         "error_message": str(event_data.get("error_message", "")),
-        "tags": json.dumps(event_data.get("tags", {})),
-        "timestamp": datetime.utcnow().isoformat()
+        "tags": event_data.get("tags", {}),
+        "timestamp": timestamp
     }
     
-    redis = await get_redis_client()
-    # Push to Redis Stream
-    await redis.xadd("stream:events", event_payload)
+    # 3. Direct Persistence (Raw Event)
+    events_coll = get_collection("APMEvents")
+    result = await events_coll.insert_one(event_payload)
+    event_id = str(result.inserted_id)
+
+    # 4. Create dedicated Log Entry (APMLogs)
+    logs_coll = get_collection("APMLogs")
+    await logs_coll.insert_one({
+        "project_id": project_id,
+        "event_id": event_id,
+        "method": event_payload["method"],
+        "endpoint": event_payload["endpoint"],
+        "status_code": status_code,
+        "response_time_ms": ms,
+        "timestamp": timestamp,
+        "metadata": event_payload["tags"]
+    })
+
+    # 5. Atomic Metrics Update (APMMetrics)
+    metrics_coll = get_collection("APMMetrics")
+    await metrics_coll.update_one(
+        {"project_id": project_id},
+        {
+            "$inc": {
+                "total_requests": 1,
+                "error_count": 1 if is_error else 0,
+                "total_latency_ms": ms
+            },
+            "$set": {
+                "last_event_at": timestamp
+            }
+        },
+        upsert=True
+    )
     
-    return {"status": "accepted"}
+    # 6. Real-time Broadcast (WebSocket)
+    try:
+        from app.logic.ws_logic import broadcast
+        await broadcast(project_id, {
+            "type": "new_event",
+            "data": {
+                "id": event_id,
+                "method": event_payload["method"],
+                "endpoint": event_payload["endpoint"],
+                "status_code": status_code,
+                "response_time_ms": ms,
+                "latency_bucket": latency_bucket,
+                "is_error": is_error,
+                "timestamp": timestamp.isoformat()
+            }
+        })
+    except Exception as e:
+        logger.error(f"[sdk_logic] Broadcast failed: {e}")
+
+    return {"status": "success", "id": event_id}
 
 async def ingest_batch(project_id: str, events: List[EventCreate]) -> dict:
     """
-    Pushes a batch of events to Redis Stream.
+    Directly persists a batch of events to MongoDB.
     """
-    logger.info(f"[sdk_logic] Ingesting batch of {len(events)} events for project_id={project_id}")
+    logger.info(f"[sdk_logic] Batch processing {len(events)} events (Direct Save)")
     
-    redis = await get_redis_client()
-    accepted = 0
-    rejected = 0
+    coll = get_collection("APMEvents")
+    timestamp = datetime.utcnow()
     
+    docs = []
     for event in events:
         try:
             event_dict = event.dict()
             validate_event(event_dict)
             
-            event_payload = {
+            ms = float(event_dict["response_time_ms"])
+            docs.append({
                 "project_id": project_id,
                 "method": str(event_dict["method"]),
                 "endpoint": str(event_dict["endpoint"]),
                 "status_code": int(event_dict["status_code"]),
-                "response_time_ms": float(event_dict["response_time_ms"]),
+                "response_time_ms": ms,
+                "latency_bucket": await calculate_latency_bucket(ms),
+                "is_error": int(event_dict["status_code"]) >= 400,
                 "error_message": str(event_dict.get("error_message", "")),
-                "tags": json.dumps(event_dict.get("tags", {})),
-                "timestamp": datetime.utcnow().isoformat()
-            }
+                "tags": event_dict.get("tags", {}),
+                "timestamp": timestamp
+            })
+        except:
+            continue
             
-            await redis.xadd("stream:events", event_payload)
-            accepted += 1
-        except Exception as e:
-            logger.error(f"[sdk_logic] Batch item rejected: {e}")
-            rejected += 1
-            
-    return {"accepted": accepted, "rejected": rejected}
+    if docs:
+        await coll.insert_many(docs)
+        
+    return {"accepted": len(docs), "rejected": len(events) - len(docs)}
 
 async def ensure_event_indexes():
     """
-    Ensures indexes for the APMEvents collection.
-    Includes a 90-day TTL index for automatic data cleanup.
+    Ensures indexes for the APMEvents, APMLogs, and APMMetrics collections.
     """
-    collection = get_collection("APMEvents")
-    await collection.create_index([("project_id", 1)])
+    # Events Indexes
+    events_coll = get_collection("APMEvents")
+    await events_coll.create_index([("project_id", 1)])
+    await events_coll.create_index([("timestamp", 1)], expireAfterSeconds=7776000)
     
-    # TTL Index: 90 days = 7,776,000 seconds
-    try:
-        await collection.create_index(
-            [("timestamp", 1)], 
-            expireAfterSeconds=7776000 
-        )
-    except Exception as e:
-        # If options conflict (e.g. existing index without TTL), drop and recreate
-        if "IndexOptionsConflict" in str(e) or "already exists with the same name" in str(e):
-            logger.info("[sdk_logic] Dropping legacy timestamp index to apply TTL...")
-            await collection.drop_index("timestamp_1")
-            await collection.create_index(
-                [("timestamp", 1)], 
-                expireAfterSeconds=7776000 
-            )
-        else:
-            raise e
+    # Logs Indexes
+    logs_coll = get_collection("APMLogs")
+    await logs_coll.create_index([("project_id", 1), ("timestamp", -1)])
+    await logs_coll.create_index([("timestamp", 1)], expireAfterSeconds=2592000) # 30-day retention for logs
+
+    # Metrics Indexes
+    metrics_coll = get_collection("APMMetrics")
+    await metrics_coll.create_index([("project_id", 1)], unique=True)
             
-    logger.info("[sdk_logic] APMEvents indexes ensured (including 90-day TTL)")
+    logger.info("[sdk_logic] All processing indexes (Events, Logs, Metrics) ensured.")

@@ -15,7 +15,8 @@ from app.config import get_collection
 from app.helpers.alert_helper import (
     calculate_error_rate, 
     calculate_avg_latency,
-    should_trigger_alert
+    should_trigger_alert,
+    calculate_rolling_avg
 )
 
 # Configure logging
@@ -77,7 +78,7 @@ async def evaluate_alerts():
                 window = alert["window"]
                 
                 # 2. SMART CHECK: Cooldown & Deduplication
-                if not await should_trigger_alert(redis, alert_id, COOLDOWN_SEC):
+                if redis and not await should_trigger_alert(redis, alert_id, COOLDOWN_SEC):
                     continue
                 
                 # 3. Get project info (for slack webhook and name)
@@ -116,12 +117,34 @@ async def evaluate_alerts():
                         triggered = True
                         msg_body = f"🚨 *SMART ALERT: High Latency*\nProject: `{project['name']}`\nThreshold: {threshold} ms\nCurrent: {round(avg_latency, 2)} ms\nWindow: {window}"
                 
-                # 6. Push to Slack & Update Redis State
+                elif alert_type == "anomaly":
+                    # Basic anomaly: Current > Historical Avg * Multiplier
+                    current_avg = calculate_avg_latency(events)
+                    historical_avg = await calculate_rolling_avg(project_id, "latency", 60)
+                    
+                    if historical_avg > 0 and current_avg > historical_avg * threshold:
+                        triggered = True
+                        msg_body = f"🧠 *INTELLIGENT ALERT: Anomaly Detected*\nProject: `{project['name']}`\nReason: Latency is {round(current_avg/historical_avg, 1)}x higher than 1h average.\nBaseline: {round(historical_avg, 1)}ms\nCurrent: {round(current_avg, 1)}ms"
+                
+                # 6. Push to Slack & Broadcast for Live Updates
                 if triggered:
                     await trigger_slack_alert(slack_url, msg_body)
+                    
+                    # Real-time WebSocket Broadcast
+                    from app.logic.ws_logic import broadcast
+                    await broadcast(project_id, {
+                        "type": "alert_triggered",
+                        "data": {
+                            "alert_id": alert_id,
+                            "title": f"High {alert_type.replace('_', ' ').title()}",
+                            "message": msg_body.split('\n')[0],
+                            "project_name": project['name']
+                        }
+                    })
+
                     # Update Redis state with TTL (Cooldown)
                     await redis.setex(f"alert:last_triggered:{alert_id}", COOLDOWN_SEC, str(datetime.utcnow()))
-                    logger.info(f"Alert triggered and cooldown set for AlertID: {alert_id}")
+                    logger.info(f"Alert triggered and broadcasted for AlertID: {alert_id}")
                     
         except Exception as e:
             logger.error(f"Worker Loop iteration error: {e}")

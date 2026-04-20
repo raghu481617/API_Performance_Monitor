@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 class EventsRouter:
     def __init__(self):
-        self.router = APIRouter(prefix="/api/v1/projects", tags=["Project Events"])
+        self.router = APIRouter(prefix="/projects", tags=["Project Events"])
         self.setup_routes()
 
     def setup_routes(self):

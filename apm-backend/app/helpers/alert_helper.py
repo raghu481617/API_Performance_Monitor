@@ -38,3 +38,25 @@ async def should_trigger_alert(redis_client, alert_id: str, cooldown_seconds: in
     except Exception as e:
         logger.error(f"Error checking alert cooldown in Redis: {e}")
         return True # Default to triggering if Redis is down
+async def calculate_rolling_avg(project_id: str, metric_type: str, window_minutes: int = 60) -> float:
+    """
+    Calculates the rolling average of a metric over a historical window.
+    """
+    from app.config import get_collection
+    from datetime import datetime, timedelta
+    
+    events_coll = get_collection("APMEvents")
+    start_time = datetime.utcnow() - timedelta(minutes=window_minutes)
+    
+    pipeline = [
+        {"$match": {"project_id": project_id, "timestamp": {"$gte": start_time}}},
+        {"$group": {
+            "_id": None,
+            "avg_val": {"$avg": "$response_time_ms" if metric_type == "latency" else {"$cond": [{"$gte": ["$status_code", 400]}, 1, 0]}}
+        }}
+    ]
+    
+    result = await events_coll.aggregate(pipeline).to_list(1)
+    if not result or not result[0]["avg_val"]:
+        return 0.0
+    return result[0]["avg_val"]

@@ -39,6 +39,12 @@ async def process_events():
         try:
             # Read from stream
             # block=5000 means wait up to 5 seconds if no data
+            if not redis:
+                logger.warning("Redis is offline. Event processor waiting...")
+                await asyncio.sleep(5)
+                redis = await get_redis_client()
+                continue
+
             streams = await redis.xread({stream_key: last_id}, count=10, block=5000)
             
             if not streams:
@@ -90,21 +96,33 @@ async def process_events():
                             pipe.expire(stats_key, 86400) # 24h TTL
                             await pipe.execute()
 
-                        # 5. Broadcast for Live Updates
-                        from app.logic import ws_logic
-                        await ws_logic.broadcast(project_id, {
-                            "type": "new_event",
-                            "data": {
-                                "id": str(event_doc["_id"]),
-                                "method": method,
-                                "endpoint": endpoint,
-                                "status_code": status_code,
-                                "response_time_ms": response_time,
-                                "latency_bucket": latency_bucket,
-                                "is_error": is_error,
-                                "timestamp": event_doc["timestamp"].isoformat()
-                            }
-                        })
+                        # 5. SMART BROADCAST: Burst Protection
+                        # Only broadcast if we haven't sent too many events recently for this project
+                        broadcast_lock_key = f"ws:throttle:{project_id}"
+                        can_broadcast = True
+                        if redis:
+                            # Limit to 10 broadcasts per second per project
+                            current_count = await redis.incr(broadcast_lock_key)
+                            if current_count == 1:
+                                await redis.expire(broadcast_lock_key, 1)
+                            if current_count > 10:
+                                can_broadcast = False
+                        
+                        if can_broadcast:
+                            from app.logic import ws_logic
+                            await ws_logic.broadcast(project_id, {
+                                "type": "new_event",
+                                "data": {
+                                    "id": str(event_doc["_id"]),
+                                    "method": method,
+                                    "endpoint": endpoint,
+                                    "status_code": status_code,
+                                    "response_time_ms": response_time,
+                                    "latency_bucket": latency_bucket,
+                                    "is_error": is_error,
+                                    "timestamp": event_doc["timestamp"].isoformat()
+                                }
+                            })
                         
                         # Update last_id
                         last_id = message_id

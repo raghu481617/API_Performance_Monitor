@@ -1,6 +1,7 @@
 from passlib.context import CryptContext
 from jose import jwt, JWTError
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 from app.config import settings
 import logging
 
@@ -62,3 +63,24 @@ def decode_refresh_token(token: str) -> dict:
     except JWTError as e:
         logger.error(f"Refresh JWT decode error: {e}")
         raise
+
+def is_project_owner(user_id: str, project: dict) -> bool:
+    return project.get("owner_id") == user_id
+
+def get_user_role_in_project(user_id: str, project: dict) -> Optional[str]:
+    if is_project_owner(user_id, project):
+        return "owner"
+    
+    members = project.get("members", [])
+    for m in members:
+        if m.get("user_id") == user_id:
+            return m.get("role")
+    
+    return None
+
+def has_project_access(user_id: str, project: dict) -> bool:
+    return get_user_role_in_project(user_id, project) is not None
+
+def has_admin_access(user_id: str, project: dict) -> bool:
+    role = get_user_role_in_project(user_id, project)
+    return role in ["owner", "admin"]

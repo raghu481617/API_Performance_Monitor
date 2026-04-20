@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 class MetricsRouter:
     def __init__(self):
-        self.router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["Metrics"])
+        self.router = APIRouter(prefix="/projects/{project_id}", tags=["Metrics"])
         self.setup_routes()
 
     def setup_routes(self):

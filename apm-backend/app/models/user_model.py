@@ -16,6 +16,13 @@ class UserDocument(BaseModel):
     created_at: datetime
 
 
+class UserLogin(BaseModel):
+    email: str
+    password: str
+
+class TokenRefresh(BaseModel):
+    refresh_token: str
+
 class UserResponse(BaseModel):
     id: str
     name: str

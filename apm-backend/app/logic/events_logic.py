@@ -6,6 +6,8 @@ from fastapi import HTTPException
 from app.config import get_collection
 from bson import ObjectId
 
+from app.helpers.auth_helper import has_project_access
+
 logger = logging.getLogger(__name__)
 
 async def get_events(
@@ -20,16 +22,16 @@ async def get_events(
 ):
     """
     Fetches events for a specific project with filtering and pagination.
-    Validates project ownership.
+    Validates project authorization.
     """
     projects_coll = get_collection("APMProjects")
     events_coll = get_collection("APMEvents")
 
-    # 1. Ownership Validation
-    project = await projects_coll.find_one({"_id": ObjectId(project_id), "owner_id": user_id})
-    if not project:
+    # 1. Authorization Validation
+    project = await projects_coll.find_one({"_id": ObjectId(project_id)})
+    if not project or not has_project_access(user_id, project):
         logger.warning(f"[events_logic] Unauthorized access attempt: user={user_id}, project={project_id}")
-        raise HTTPException(status_code=404, detail="Project not found or unauthorized")
+        raise HTTPException(status_code=403, detail="Project not found or access denied")
 
     # 2. Build Query
     query = {"project_id": project_id}

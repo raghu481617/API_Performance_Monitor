@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from app.config import get_collection
 from app.redis_client import get_redis_client
 from bson import ObjectId
+from app.helpers.auth_helper import has_project_access
 
 logger = logging.getLogger(__name__)
 
@@ -19,21 +20,34 @@ def get_time_range(range_str: str) -> datetime:
     return now - timedelta(hours=24)
 
 async def check_cache(key: str):
-    redis = await get_redis_client()
-    cached = await redis.get(key)
-    if cached:
-        return json.loads(cached)
+    try:
+        redis = await get_redis_client()
+        if not redis:
+            return None
+        cached = await redis.get(key)
+        if cached:
+            return json.loads(cached)
+    except Exception as e:
+        logger.warning(f"Cache check failed: {e}")
     return None
 
 async def set_cache(key: str, data: any, ttl: int = 300):
-    redis = await get_redis_client()
-    await redis.setex(key, ttl, json.dumps(data, default=str))
+    try:
+        redis = await get_redis_client()
+        if not redis:
+            return
+        await redis.setex(key, ttl, json.dumps(data, default=str))
+    except Exception as e:
+        logger.warning(f"Cache set failed: {e}")
 
 async def validate_ownership(user_id: str, project_id: str):
+    if not project_id or not ObjectId.is_valid(project_id):
+        raise HTTPException(status_code=400, detail="Invalid project ID format")
+    
     coll = get_collection("APMProjects")
-    project = await coll.find_one({"_id": ObjectId(project_id), "owner_id": user_id})
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found or unauthorized")
+    project = await coll.find_one({"_id": ObjectId(project_id)})
+    if not project or not has_project_access(user_id, project):
+        raise HTTPException(status_code=403, detail="Project not found or access denied")
 
 async def get_metrics(user_id: str, project_id: str, range_str: str):
     cache_key = f"metrics:{project_id}:{range_str}:overall"

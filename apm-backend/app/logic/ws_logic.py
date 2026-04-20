@@ -1,3 +1,4 @@
+import uuid
 import logging
 import json
 import asyncio
@@ -8,6 +9,9 @@ from app.config import get_collection
 from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
+
+# Unique ID for this server instance to prevent double-broadcasting
+PROCESS_ID = str(uuid.uuid4())
 
 class ConnectionManager:
     def __init__(self):
@@ -56,11 +60,13 @@ async def broadcast(project_id: str, payload: dict):
     # 2. Redis publish (for other API instances/processes)
     try:
         redis = await get_redis_client()
-        message = {
-            "project_id": project_id,
-            "payload": payload
-        }
-        await redis.publish("ws:broadcast", json.dumps(message))
+        if redis:
+            message = {
+                "project_id": project_id,
+                "payload": payload,
+                "source_id": PROCESS_ID # Mark as sent by this instance
+            }
+            await redis.publish("ws:broadcast", json.dumps(message))
     except Exception:
         # Silently fail if Redis is down - local broadcast already handled same-process clients
         pass
@@ -74,6 +80,10 @@ async def redis_pubsub_listener():
     while True:
         try:
             redis = await get_redis_client()
+            if not redis:
+                await asyncio.sleep(retry_interval)
+                continue
+                
             pubsub = redis.pubsub()
             await pubsub.subscribe("ws:broadcast")
             
@@ -85,9 +95,10 @@ async def redis_pubsub_listener():
                         data = json.loads(message["data"])
                         project_id = data.get("project_id")
                         payload = data.get("payload")
-                        if project_id and payload:
-                            # Avoid double-broadcasting if it was already handled locally
-                            # In high-scale this needs better logic, but for now simple:
+                        source_id = data.get("source_id")
+                        
+                        # Only broadcast if it came from a DIFFERENT process
+                        if project_id and payload and source_id != PROCESS_ID:
                             await manager.broadcast(project_id, payload)
                     except Exception as e:
                         logger.error(f"[ws_logic] Error in processing PubSub message: {e}")
@@ -109,7 +120,12 @@ async def metrics_push_loop():
             
             for project_id in active_projects:
                 # Distributed lock: Only one process pushes for a project every 10s
-                if await redis.set(f"lock:push:{project_id}", "1", ex=9, nx=True):
+                # If Redis is down, we broadcast anyway but can't use distributed locking
+                lock_acquired = True
+                if redis:
+                    lock_acquired = await redis.set(f"lock:push:{project_id}", "1", ex=9, nx=True)
+                
+                if lock_acquired:
                     metrics = await compute_project_metrics(project_id)
                     # Global broadcast (local + other instances via PubSub)
                     await broadcast(project_id, {
@@ -127,8 +143,10 @@ async def compute_project_metrics(project_id: str):
     """
     try:
         redis = await get_redis_client()
-        stats_key = f"stats:{project_id}:today"
-        stats = await redis.hgetall(stats_key)
+        stats = None
+        if redis:
+            stats_key = f"stats:{project_id}:today"
+            stats = await redis.hgetall(stats_key)
         
         if stats:
             total = int(stats.get(b"total_requests", 0))

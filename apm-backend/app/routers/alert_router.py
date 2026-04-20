@@ -9,7 +9,7 @@ from app.logic.alert_logic import (
 
 logger = logging.getLogger(__name__)
 
-alert_router = APIRouter(prefix="/api/v1/projects/{project_id}/alerts", tags=["Alerting"])
+alert_router = APIRouter(prefix="/projects/{project_id}/alerts", tags=["Alerting"])
 
 @alert_router.post("/", response_model=AlertResponse)
 async def create_new_alert(

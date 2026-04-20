@@ -10,6 +10,9 @@ async def check_rate_limit(project_id: str, limit: int = 10000) -> bool:
     Sliding window rate limiter using Redis sorted sets.
     """
     redis = await get_redis_client()
+    if not redis:
+        return True # Fail safe if Redis is down
+        
     key = f"ratelimit:{project_id}"
     now = time.time()
     window_start = now - 60  # 60 seconds window

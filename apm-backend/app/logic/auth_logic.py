@@ -89,11 +89,16 @@ async def login_user(email: str, password: str) -> dict:
     )
     await rt_collection.insert_one(rt_doc.model_dump())
 
-    # Step 4: Return tokens
+    # Step 4: Return tokens and user info
     return {
         "access_token": access_token,
-        "refresh_token": refresh_token,
+        "refresh_token": refresh_token, # Still return for now, but router will also set cookie
         "token_type": "bearer",
+        "user": {
+            "id": str(user["_id"]),
+            "name": user.get("name", ""),
+            "email": user["email"]
+        }
     }
 
 
@@ -142,11 +147,20 @@ async def refresh_access_token(refresh_token: str) -> dict:
     )
     await rt_collection.insert_one(new_rt_doc.model_dump())
     
+    # Fetch user info to return in response
+    user_coll = get_collection(COLLECTION_NAME)
+    user = await user_coll.find_one({"_id": ObjectId(user_id)})
+    
     logger.info(f"[refresh_access_token] Token rotated for user: {user_id}")
     return {
         "access_token": new_access_token,
         "refresh_token": new_refresh_token,
         "token_type": "bearer",
+        "user": {
+            "id": str(user["_id"]),
+            "name": user.get("name", ""),
+            "email": user["email"]
+        }
     }
 
 

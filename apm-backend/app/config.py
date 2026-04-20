@@ -5,7 +5,9 @@ class Settings(BaseSettings):
     MONGODB_URL: str = "mongodb://localhost:27017"
     MONGODB_DB_NAME: str = "apm_db"
     REDIS_URL: str = "redis://localhost:6379"
-    JWT_SECRET: str = "super-secret-key"
+    
+    # CRITICAL: Override this in production .env
+    JWT_SECRET: str = "change-me-in-production-for-security"
 
     class Config:
         env_file = ".env"

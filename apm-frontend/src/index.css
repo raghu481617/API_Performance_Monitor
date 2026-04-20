@@ -1,0 +1,38 @@
+@import "tailwindcss";
+
+@theme {
+  --color-background: #0f172a;
+  --color-card: #1e293b;
+}
+
+body {
+  background-color: #020617; /* slate-950 */
+  color: #f8fafc; /* slate-50 */
+  margin: 0;
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+button {
+  @apply transition-all duration-200 active:scale-95 cursor-pointer;
+}
+
+.btn-hover-effect:hover {
+  filter: brightness(1.15);
+  transform: translateY(-1px);
+}
+
+::selection {
+  background: rgba(37, 99, 235, 0.3);
+  color: white;
+}

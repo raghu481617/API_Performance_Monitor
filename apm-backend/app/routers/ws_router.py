@@ -7,7 +7,7 @@ from bson import ObjectId
 
 logger = logging.getLogger(__name__)
 
-ws_router = APIRouter(prefix="/api/v1/ws", tags=["Real-time"])
+ws_router = APIRouter(prefix="/ws", tags=["Real-time"])
 
 @ws_router.websocket("/projects/{project_id}")
 async def websocket_endpoint(
@@ -18,7 +18,7 @@ async def websocket_endpoint(
     # 1. Auth Validation
     try:
         payload = decode_access_token(token)
-        user_id = payload.get("user_id")
+        user_id = payload.get("sub") # Use 'sub' as defined in auth_logic
         if not user_id:
             await websocket.close(code=4001)
             return
@@ -27,11 +27,14 @@ async def websocket_endpoint(
         await websocket.close(code=4001) # Unauthorized
         return
 
-    # 2. Ownership Validation
+    # 2. Project Access Validation (RBAC)
     try:
+        from app.helpers.auth_helper import has_project_access
         coll = get_collection("APMProjects")
-        project = await coll.find_one({"_id": ObjectId(project_id), "owner_id": user_id})
-        if not project:
+        project = await coll.find_one({"_id": ObjectId(project_id)})
+        
+        if not project or not has_project_access(user_id, project):
+            logger.warning(f"[ws_router] Access denied for user {user_id} on project {project_id}")
             await websocket.close(code=4003) # Forbidden
             return
     except Exception as e:
